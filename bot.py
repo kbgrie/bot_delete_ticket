@@ -1,185 +1,132 @@
-import asyncio
-import logging
 import os
-
-from aiohttp import web
+import asyncio
 import discord
-from discord import app_commands
 from discord.ext import commands
+from dotenv import load_dotenv
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-)
-logger = logging.getLogger("ticket-cleaner")
-
-DISCORD_TOKEN = os.getenv("DISCORD_TOKEN", "")
-PORT = int(os.getenv("PORT", "10000"))
+load_dotenv()
+TOKEN = os.getenv("DISCORD_TOKEN")
 
 intents = discord.Intents.default()
+intents.message_content = True
 intents.guilds = True
 
-bot = commands.Bot(command_prefix="!", intents=intents)
+bot = commands.Bot(command_prefix="?", intents=intents)
 
-
-async def health_handler(request: web.Request) -> web.Response:
-    return web.Response(text="OK", status=200)
-
-
-async def start_health_server() -> None:
-    app = web.Application()
-    app.router.add_get("/", health_handler)
-    app.router.add_get("/health", health_handler)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    site = web.TCPSite(runner, host="0.0.0.0", port=PORT)
-    await site.start()
-    logger.info("Health server listening on port %s", PORT)
-
-
-@bot.event
-async def on_ready() -> None:
-    await bot.tree.sync()
-    logger.info("Logged in as %s (ID: %s)", bot.user, bot.user.id)
-
-
-def collect_matching_channels(
-    guild: discord.Guild,
-    prefix: str,
-    category: discord.CategoryChannel | None,
-    include_threads: bool,
-) -> list[discord.abc.GuildChannel | discord.Thread]:
-    normalized_prefix = prefix.lower().strip()
-    targets: list[discord.abc.GuildChannel | discord.Thread] = []
-
-    for channel in guild.text_channels:
-        if category is not None and channel.category_id != category.id:
-            continue
-        if normalized_prefix and not channel.name.lower().startswith(normalized_prefix):
-            continue
-        targets.append(channel)
-
-        if include_threads:
-            for thread in channel.threads:
-                if normalized_prefix and not thread.name.lower().startswith(normalized_prefix):
-                    continue
-                targets.append(thread)
-
-    if include_threads:
-        for thread in guild.threads:
-            if thread not in targets:
-                parent_cat_id = getattr(thread.parent, "category_id", None)
-                if category is not None and parent_cat_id != category.id:
-                    continue
-                if normalized_prefix and not thread.name.lower().startswith(normalized_prefix):
-                    continue
-                targets.append(thread)
-
-    return targets
-
-
-@bot.tree.command(
-    name="xoa_ticket",
-    description="Xóa hàng loạt hoặc xóa theo số lượng các kênh/thread ticket khớp điều kiện",
-)
-@app_commands.describe(
-    prefix="Tiền tố tên ticket cần xóa (mặc định: ticket-). Để trống nếu lọc theo category",
-    so_luong="Số lượng ticket tối đa muốn xóa (bỏ trống hoặc 0 để xóa tất cả ticket khớp)",
-    category="Chỉ xóa ticket nằm trong Category này (tùy chọn)",
-    bao_gom_thread="Có xóa cả Thread khớp tên hay không (mặc định: False)",
-    xem_truoc="True = chỉ liệt kê, chưa xóa thật (mặc định: True để an toàn)",
-)
-@app_commands.default_permissions(manage_channels=True)
-async def xoa_ticket(
-    interaction: discord.Interaction,
-    prefix: str = "ticket-",
-    so_luong: app_commands.Range[int, 0, 500] = 0,
-    category: discord.CategoryChannel | None = None,
-    bao_gom_thread: bool = False,
-    xem_truoc: bool = True,
-) -> None:
-    if interaction.guild is None:
-        await interaction.response.send_message(
-            "Lệnh này chỉ dùng được trong Server.", ephemeral=True
-        )
-        return
-
-    if not interaction.user.guild_permissions.manage_channels:
-        await interaction.response.send_message(
-            "Bạn cần quyền **Manage Channels** để dùng lệnh này.", ephemeral=True
-        )
-        return
-
-    await interaction.response.defer(ephemeral=True, thinking=True)
-
-    matched = collect_matching_channels(
-        guild=interaction.guild,
-        prefix=prefix,
-        category=category,
-        include_threads=bao_gom_thread,
+# ---------- LỆNH ?help ----------
+@bot.command(name="help")
+async def help_command(ctx):
+    embed = discord.Embed(
+        title="📋 Danh sách lệnh",
+        description="Bot quản lý ticket",
+        color=discord.Color.blue()
     )
+    embed.add_field(
+        name="?help",
+        value="Hiển thị menu trợ giúp này.",
+        inline=False
+    )
+    embed.add_field(
+        name="?close",
+        value="Xóa kênh ticket hiện tại (chỉ trong kênh có tên bắt đầu bằng `ticket`).",
+        inline=False
+    )
+    embed.add_field(
+        name="?close_all",
+        value="Xóa **tất cả** kênh ticket trong server (chỉ Admin).",
+        inline=False
+    )
+    embed.add_field(
+        name="?close_amount <số>",
+        value="Xóa số lượng kênh ticket chỉ định (chỉ Admin). Ví dụ: `?close_amount 5`",
+        inline=False
+    )
+    embed.set_footer(text="Ticket Bot • Yêu cầu quyền Administrator cho lệnh xóa hàng loạt")
+    await ctx.send(embed=embed)
 
-    # Sắp xếp cũ nhất lên trước để xóa có thứ tự
-    matched.sort(key=lambda item: item.created_at or discord.utils.utcnow())
-
-    if so_luong > 0:
-        selected = matched[:so_luong]
+# ---------- ?close : XÓA KÊNH HIỆN TẠI ----------
+@bot.command(name="close")
+async def close(ctx):
+    current_channel = ctx.channel
+    # Chỉ xóa nếu tên kênh bắt đầu bằng "ticket"
+    if current_channel.name.startswith("ticket"):
+        await ctx.send("🗑️ Đang xóa kênh ticket này...")
+        await asyncio.sleep(3)
+        await current_channel.delete(reason=f"Ticket closed by {ctx.author}")
     else:
-        selected = matched
+        await ctx.send("❌ Lệnh này chỉ được dùng trong kênh có tên bắt đầu bằng `ticket`.")
 
-    if not selected:
-        await interaction.followup.send(
-            "Không tìm thấy ticket nào khớp với điều kiện lọc.", ephemeral=True
-        )
+# ---------- ?close_all : XÓA TẤT CẢ KÊNH TICKET ----------
+@bot.command(name="close_all")
+@commands.has_permissions(administrator=True)
+async def close_all(ctx):
+    ticket_channels = [
+        ch for ch in ctx.guild.channels
+        if ch.name.startswith("ticket") and isinstance(ch, discord.TextChannel)
+    ]
+    if not ticket_channels:
+        await ctx.send("ℹ️ Không tìm thấy kênh ticket nào để xóa.")
         return
 
-    preview_names = ", ".join(f"`#{ch.name}`" for ch in selected[:15])
-    more_text = f" ... và {len(selected) - 15} mục khác" if len(selected) > 15 else ""
-
-    if xem_truoc:
-        await interaction.followup.send(
-            f"**[XEM TRƯỚC]** Tìm thấy **{len(matched)}** mục khớp, sẽ xóa **{len(selected)}** mục:\n"
-            f"{preview_names}{more_text}\n\n"
-            f"Chạy lại với `xem_truoc: False` để thực hiện xóa thật.",
-            ephemeral=True,
-        )
-        return
-
-    deleted_count = 0
-    failed_items: list[str] = []
-
-    for item in selected:
+    await ctx.send(f"🗑️ Đang xóa **{len(ticket_channels)}** kênh ticket...")
+    deleted = 0
+    for ch in ticket_channels:
         try:
-            await item.delete(reason=f"Bulk ticket cleanup by {interaction.user} ({interaction.user.id})")
-            deleted_count += 1
-            # Nghỉ nhẹ để giảm áp lực rate limit khi xóa số lượng lớn
-            await asyncio.sleep(0.6)
-        except discord.Forbidden:
-            failed_items.append(f"`#{item.name}` (thiếu quyền)")
-        except discord.HTTPException as exc:
-            failed_items.append(f"`#{item.name}` (HTTP {exc.status})")
-        except Exception as exc:
-            failed_items.append(f"`#{item.name}` ({exc})")
+            await ch.delete(reason=f"Bulk close by {ctx.author}")
+            deleted += 1
+            await asyncio.sleep(1)  # tránh rate limit
+        except Exception as e:
+            print(f"Lỗi khi xóa {ch.name}: {e}")
+    await ctx.send(f"✅ Đã xóa thành công **{deleted}/{len(ticket_channels)}** kênh ticket.")
 
-    summary = (
-        f"Hoàn tất: Đã xóa **{deleted_count}/{len(selected)}** ticket "
-        f"(tổng khớp ban đầu: **{len(matched)}**)."
-    )
-    if failed_items:
-        fail_preview = ", ".join(failed_items[:10])
-        summary += f"\nLỗi ({len(failed_items)}): {fail_preview}"
+@close_all.error
+async def close_all_error(ctx, error):
+    if isinstance(error, commands.MissingPermissions):
+        await ctx.send("❌ Bạn cần quyền **Administrator** để dùng lệnh này.")
 
-    await interaction.followup.send(summary, ephemeral=True)
+# ---------- ?close_amount : XÓA SỐ LƯỢNG KÊNH TICKET ----------
+@bot.command(name="close_amount")
+@commands.has_permissions(administrator=True)
+async def close_amount(ctx, amount: int):
+    if amount <= 0:
+        await ctx.send("❌ Số lượng phải là số nguyên dương.")
+        return
 
+    ticket_channels = [
+        ch for ch in ctx.guild.channels
+        if ch.name.startswith("ticket") and isinstance(ch, discord.TextChannel)
+    ]
 
-async def main() -> None:
-    if not DISCORD_TOKEN:
-        raise RuntimeError("Thiếu biến môi trường DISCORD_TOKEN.")
+    if not ticket_channels:
+        await ctx.send("ℹ️ Không tìm thấy kênh ticket nào.")
+        return
 
-    await start_health_server()
-    async with bot:
-        await bot.start(DISCORD_TOKEN)
+    to_delete = ticket_channels[:amount]  # lấy đúng số lượng yêu cầu
+    await ctx.send(f"🗑️ Đang xóa **{len(to_delete)}** kênh ticket...")
 
+    deleted = 0
+    for ch in to_delete:
+        try:
+            await ch.delete(reason=f"Bulk close by {ctx.author}")
+            deleted += 1
+            await asyncio.sleep(1)
+        except Exception as e:
+            print(f"Lỗi khi xóa {ch.name}: {e}")
+
+    await ctx.send(f"✅ Đã xóa **{deleted}/{len(to_delete)}** kênh ticket.")
+
+@close_amount.error
+async def close_amount_error(ctx, error):
+    if isinstance(error, commands.MissingPermissions):
+        await ctx.send("❌ Bạn cần quyền **Administrator** để dùng lệnh này.")
+    elif isinstance(error, commands.BadArgument):
+        await ctx.send("❌ Vui lòng nhập một số nguyên. Ví dụ: `?close_amount 5`")
+
+# ---------- KHỞI CHẠY ----------
+@bot.event
+async def on_ready():
+    print(f"✅ Bot đã online: {bot.user}")
+    await bot.change_presence(activity=discord.Game(name="?help để xem lệnh"))
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    bot.run(TOKEN)
